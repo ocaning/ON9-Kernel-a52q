@@ -192,7 +192,10 @@ static void pca9468_test_read(struct pca9468_charger *pca9468)
 		sprintf(str + strlen(str), "[0x%02x]0x%02x, ", address, val);
 	}
 
-	pr_info("## pca9468 : [DC_CPEN:%d]%s\n", gpio_get_value(pca9468->pdata->chgen_gpio), str);
+	/* the enable GPIO is optional: the A52 has none (chgen_gpio = -2) */
+	pr_info("## pca9468 : [DC_CPEN:%d]%s\n",
+		pca9468->pdata->chgen_gpio >= 0 ?
+		gpio_get_value(pca9468->pdata->chgen_gpio) : -1, str);
 }
 
 static void pca9468_monitor_work(struct pca9468_charger *pca9468)

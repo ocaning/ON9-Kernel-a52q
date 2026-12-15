@@ -6,9 +6,27 @@
 #include "zdata.h"
 #include "compress.h"
 #include <linux/prefetch.h>
+#include <uapi/linux/sched/types.h>
 #include <linux/overflow.h>
 #include <linux/cpuhotplug.h>
 #include <trace/events/erofs.h>
+
+/* page->private helpers of newer kernels */
+static inline void attach_page_private(struct page *page, void *data)
+{
+	get_page(page);
+	set_page_private(page, (unsigned long)data);
+	SetPagePrivate(page);
+}
+
+static inline void detach_page_private(struct page *page)
+{
+	if (!PagePrivate(page))
+		return;
+	ClearPagePrivate(page);
+	set_page_private(page, 0);
+	put_page(page);
+}
 
 /*
  * since pclustersize is variable for big pcluster feature, introduce slab
@@ -150,10 +168,13 @@ static struct kthread_worker *erofs_init_percpu_worker(int cpu)
 
 	if (IS_ERR(worker))
 		return worker;
-	if (IS_ENABLED(CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI))
-		sched_set_fifo_low(worker->task);
-	else
-		sched_set_normal(worker->task, 0);
+	if (IS_ENABLED(CONFIG_EROFS_FS_PCPU_KTHREAD_HIPRI)) {
+		struct sched_param sp = { .sched_priority = 1 };
+
+		sched_setscheduler_nocheck(worker->task, SCHED_FIFO, &sp);
+	} else {
+		set_user_nice(worker->task, 0);
+	}
 	return worker;
 }
 

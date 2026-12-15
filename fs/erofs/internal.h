@@ -61,6 +61,7 @@ struct erofs_sb_info {
 
 	/* the dedicated workstation for compression */
 	struct radix_tree_root workstn_tree;
+	spinlock_t workstn_lock;	/* 4.14: no lock inside the radix tree */
 
 	/* strategy of sync decompression (false - auto, true - force on) */
 	bool readahead_sync_decompress;
@@ -160,7 +161,7 @@ static inline void erofs_workgroup_unfreeze(struct erofs_workgroup *grp,
 
 static inline int erofs_wait_on_workgroup_freezed(struct erofs_workgroup *grp)
 {
-	return atomic_cond_read_relaxed(&grp->refcount,
+	return atomic_cond_read_acquire(&grp->refcount,
 					VAL != EROFS_LOCKED_MAGIC);
 }
 #else

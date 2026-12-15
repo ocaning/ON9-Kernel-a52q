@@ -6,7 +6,10 @@
 #define _TRACE_SOCK_H
 
 #include <net/sock.h>
+#include <net/ipv6.h>
 #include <linux/tracepoint.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
 
 TRACE_EVENT(sock_rcvqueue_full,
 
@@ -61,6 +64,69 @@ TRACE_EVENT(sock_exceed_buf_limit,
 		__entry->allocated,
 		__entry->sysctl_rmem,
 		__entry->rmem_alloc)
+);
+
+TRACE_EVENT(inet_sock_set_state,
+
+	TP_PROTO(const struct sock *sk, const int oldstate, const int newstate),
+
+	TP_ARGS(sk, oldstate, newstate),
+
+	TP_STRUCT__entry(
+		__field(const void *, skaddr)
+		__field(int, oldstate)
+		__field(int, newstate)
+		__field(__u16, sport)
+		__field(__u16, dport)
+		__field(__u16, family)
+		__field(__u16, protocol)
+		__array(__u8, saddr, 4)
+		__array(__u8, daddr, 4)
+		__array(__u8, saddr_v6, 16)
+		__array(__u8, daddr_v6, 16)
+	),
+
+	TP_fast_assign(
+		const struct inet_sock *inet = inet_sk(sk);
+		__be32 *p32;
+
+		__entry->skaddr = sk;
+		__entry->oldstate = oldstate;
+		__entry->newstate = newstate;
+
+		__entry->family = sk->sk_family;
+		__entry->protocol = sk->sk_protocol;
+		__entry->sport = ntohs(inet->inet_sport);
+		__entry->dport = ntohs(inet->inet_dport);
+
+		p32 = (__be32 *) __entry->saddr;
+		*p32 = inet->inet_saddr;
+
+		p32 = (__be32 *) __entry->daddr;
+		*p32 = inet->inet_daddr;
+
+#if IS_ENABLED(CONFIG_IPV6)
+		if (sk->sk_family == AF_INET6) {
+			memcpy(__entry->saddr_v6, &sk->sk_v6_rcv_saddr, 16);
+			memcpy(__entry->daddr_v6, &sk->sk_v6_daddr, 16);
+		} else
+#endif
+		{
+			struct in6_addr mapped;
+
+			ipv6_addr_set_v4mapped(inet->inet_saddr, &mapped);
+			memcpy(__entry->saddr_v6, &mapped, 16);
+			ipv6_addr_set_v4mapped(inet->inet_daddr, &mapped);
+			memcpy(__entry->daddr_v6, &mapped, 16);
+		}
+	),
+
+	TP_printk("family=%hu protocol=%hu sport=%hu dport=%hu saddr=%pI4 daddr=%pI4 saddrv6=%pI6c daddrv6=%pI6c oldstate=%d newstate=%d",
+		__entry->family, __entry->protocol,
+		__entry->sport, __entry->dport,
+		__entry->saddr, __entry->daddr,
+		__entry->saddr_v6, __entry->daddr_v6,
+		__entry->oldstate, __entry->newstate)
 );
 
 #endif /* _TRACE_SOCK_H */

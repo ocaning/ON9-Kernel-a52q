@@ -121,6 +121,8 @@
 #endif
 #include <net/l3mdev.h>
 
+#include <trace/events/sock.h>
+
 int sysctl_reserved_port_bind __read_mostly = 1;
 
 /* The inetsw table contains everything that inet_create needs to
@@ -394,6 +396,20 @@ out_rcu_unlock:
 	goto out;
 }
 
+
+void inet_sk_set_state(struct sock *sk, int state)
+{
+	trace_inet_sock_set_state(sk, sk->sk_state, state);
+	sk->sk_state = state;
+}
+EXPORT_SYMBOL(inet_sk_set_state);
+
+/* same, for the places where sk_state has lockless readers */
+void inet_sk_state_store(struct sock *sk, int newstate)
+{
+	trace_inet_sock_set_state(sk, sk->sk_state, newstate);
+	sk_state_store(sk, newstate);
+}
 
 /*
  *	The peer socket should always be NULL (or else). When we call this

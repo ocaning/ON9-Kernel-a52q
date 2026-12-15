@@ -1498,6 +1498,18 @@ config EVENTFD
 	  If unsure, say Y.
 
 # syscall, maps, verifier
+config A52_BPF_UNAME
+	bool "Report a newer release to the Android 17 eBPF loaders"
+	default n
+	help
+	  Android 17 checks uname() before loading its network eBPF programs.
+	  Report A52_BPF_UNAME_RELEASE to netbpfload, bpfloader and netd only.
+
+config A52_BPF_UNAME_RELEASE
+	string "Release reported to the eBPF loaders"
+	depends on A52_BPF_UNAME
+	default "5.15.200"
+
 config BPF_SYSCALL
 	bool "Enable bpf() system call"
 	select BPF

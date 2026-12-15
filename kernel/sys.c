@@ -1203,6 +1203,21 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	down_read(&uts_sem);
 	memcpy(&tmp, utsname(), sizeof(tmp));
 	up_read(&uts_sem);
+#ifdef CONFIG_A52_BPF_UNAME
+	/*
+	 * Android 17 netbpfload and libnetd_updatable (netd) refuse kernels older
+	 * than 5.15. Only these two root daemons get the newer release string; the
+	 * eBPF features they then use are really provided by this kernel. The name is
+	 * taken from the group leader because netd renames its threads.
+	 */
+	if (uid_eq(current_uid(), GLOBAL_ROOT_UID) &&
+	    (!strcmp(current->group_leader->comm, "netbpfload") ||
+	     !strcmp(current->group_leader->comm, "bpfloader") ||
+	     !strcmp(current->group_leader->comm, "netd"))) {
+		strlcpy(tmp.release, CONFIG_A52_BPF_UNAME_RELEASE, sizeof(tmp.release));
+		pr_info("bpf uname: %s/%d release=%s\n", current->comm, current->pid, tmp.release);
+	}
+#endif
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 

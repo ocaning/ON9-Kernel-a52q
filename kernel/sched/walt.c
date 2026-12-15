@@ -932,6 +932,8 @@ unsigned int min_possible_efficiency = UINT_MAX;
 
 unsigned int sysctl_sched_conservative_pl;
 unsigned int sysctl_sched_many_wakeup_threshold = 1000;
+/* low latency task util esigi; 0 = kapali (CAF varsayilani), perf HAL acilis/kaydirmada yazar */
+unsigned int sysctl_walt_low_latency_task_threshold;
 
 #define INC_STEP 8
 #define DEC_STEP 2

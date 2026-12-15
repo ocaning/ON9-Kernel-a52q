@@ -12,7 +12,8 @@
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
 
-#ifdef CONFIG_SCHED_HMP
+#if defined(CONFIG_SCHED_HMP) || \
+	(defined(CONFIG_ARCH_QCOM) && defined(CONFIG_SCHED_WALT))
 #define USE_HMP_BOOST
 #endif
 
@@ -210,22 +211,64 @@ static struct msm_bus_scale_pdata touch_reg_bus_scale_table = {
 static u32 bus_hdl;
 
 #ifdef USE_HMP_BOOST
-#define set_hmp(level)	 { \
-	if (level != current_hmp_boost) { \
-		if (level == 0) { \
-			level = -current_hmp_boost; \
-			current_hmp_boost = 0; \
-		} else {\
-			current_hmp_boost = level; \
-		} \
-		pr_booster("[Input Booster2] ******      set_hmp : %d ( %s )\n", level, __FUNCTION__); \
-		if (sched_set_boost(level) < 0) { \
-			pr_booster("[Input Booster2] ******            !!! fail to HMP !!!\n"); \
-		} \
-	} \
+/*
+ * One bounded scheduler boost shared by all input boosters. It is armed only
+ * by a new press (booster index 0) and dropped when the last booster ends or
+ * after hmp_boost_ms, whichever comes first, even if the finger stays on the
+ * screen. All state is protected by hmp_boost_lock, so that the
+ * sched_set_boost() reference taken here is released exactly once no matter
+ * how the per-booster works interleave.
+ */
+static unsigned int hmp_boost_ms = 500;
+module_param(hmp_boost_ms, uint, 0644);
+MODULE_PARM_DESC(hmp_boost_ms, "Max duration of the input sched boost in ms, 0 = off");
+
+#define HMP_BOOST_MS_LIMIT	2000
+
+static DEFINE_MUTEX(hmp_boost_lock);
+static int hmp_boost_active;
+
+static void __input_booster_apply_hmp(int level)
+{
+	if (level == hmp_boost_active)
+		return;
+
+	if (hmp_boost_active)
+		sched_set_boost(-hmp_boost_active);
+
+	hmp_boost_active = level;
+
+	if (level && sched_set_boost(level) < 0)
+		hmp_boost_active = 0;
 }
+
+static void input_booster_hmp_expire(struct work_struct *work)
+{
+	mutex_lock(&hmp_boost_lock);
+	__input_booster_apply_hmp(0);
+	mutex_unlock(&hmp_boost_lock);
+}
+static DECLARE_DELAYED_WORK(hmp_boost_work, input_booster_hmp_expire);
+
+static void input_booster_set_hmp(int level)
+{
+	unsigned int ms = min_t(unsigned int, READ_ONCE(hmp_boost_ms),
+				HMP_BOOST_MS_LIMIT);
+
+	mutex_lock(&hmp_boost_lock);
+	if (level <= 0 || !ms) {
+		cancel_delayed_work(&hmp_boost_work);
+		__input_booster_apply_hmp(0);
+	} else {
+		__input_booster_apply_hmp(level);
+		mod_delayed_work(system_wq, &hmp_boost_work,
+				 msecs_to_jiffies(ms));
+	}
+	mutex_unlock(&hmp_boost_lock);
+}
+#define set_hmp(level)	input_booster_set_hmp(level)
 #else
-#define set_hmp(level)
+#define set_hmp(level)	do { } while (0)
 #endif
 
 #ifndef CONFIG_CPU_FREQ_LIMIT_USERSPACE
@@ -247,7 +290,8 @@ static struct pm_qos_request lpm_bias_pm_qos_request;
 	if (value == INPUT_BOOSTER_NULL) { \
 		value = 0; \
 	} \
-	set_hmp(value); \
+	if (_this->index == 0) \
+		set_hmp(value); \
 	MAX_T_INPUT_BOOSTER(value, cpu_freq); \
 	pr_booster("[Input Booster2] %s      set freq limit : %d\n", glGage, value); \
 	set_freq_limit(DVFS_TOUCH_ID, value);  \
@@ -267,7 +311,8 @@ static struct pm_qos_request lpm_bias_pm_qos_request;
 	if (value == INPUT_BOOSTER_NULL) { \
 		value = 0; \
 	} \
-	set_hmp(value); \
+	if (value == 0) \
+		set_hmp(0); \
 	MAX_T_INPUT_BOOSTER(value, cpu_freq); \
 	pr_booster("[Input Booster2] %s      set freq limit : %d\n", glGage, value); \
 	set_freq_limit(DVFS_TOUCH_ID, value);  \
@@ -286,7 +331,8 @@ static struct pm_qos_request lpm_bias_pm_qos_request;
 	if (value == INPUT_BOOSTER_NULL) { \
 		value = 0; \
 	} \
-	set_hmp(value); \
+	if (_this->index == 0) \
+		set_hmp(value); \
 	MAX_T_INPUT_BOOSTER(value, cpu_freq); \
 	pr_booster("[Input Booster2] %s      set_freq_limit : %d\n", glGage, value); \
 	set_freq_limit(DVFS_TOUCH_ID, value);  \
@@ -298,7 +344,8 @@ static struct pm_qos_request lpm_bias_pm_qos_request;
 	if (value == INPUT_BOOSTER_NULL) { \
 		value = 0; \
 	} \
-	set_hmp(value); \
+	if (value == 0) \
+		set_hmp(0); \
 	MAX_T_INPUT_BOOSTER(value, cpu_freq); \
 	pr_booster("[Input Booster2] %s      set_freq_limit : %d\n", glGage, value); \
 	set_freq_limit(DVFS_TOUCH_ID, value);  \

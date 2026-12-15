@@ -1000,7 +1000,7 @@ static inline void __mmput(struct mm_struct *mm)
  */
 static pid_t zygote_pids[2];
 
-bool is_app(struct task_struct *p)
+static bool __is_app(struct task_struct *p)
 {
 	struct task_struct *parent;
 
@@ -1028,6 +1028,18 @@ bool is_app(struct task_struct *p)
 		}
 	}
 	return false;
+}
+
+/* the parent may exit and be freed at any time: hold RCU while looking at it */
+bool is_app(struct task_struct *p)
+{
+	bool ret;
+
+	rcu_read_lock();
+	ret = __is_app(p);
+	rcu_read_unlock();
+
+	return ret;
 }
 
 void (*on_app_mmput_callback)(void);

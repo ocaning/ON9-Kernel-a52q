@@ -526,7 +526,8 @@ int ss_read_rddpm(struct samsung_display_driver_data *vdd)
 
 	ret = ss_panel_data_read(vdd, RX_LDI_DEBUG0, &rddpm, LEVEL_KEY_NONE);
 	if (ret) {
-		LCD_ERR("fail to read rddpm(ret=%d)\n", ret);
+		if (ret != -ENOENT)
+			LCD_ERR("fail to read rddpm(ret=%d)\n", ret);
 		return ret;
 	}
 
@@ -553,7 +554,8 @@ int ss_read_errfg(struct samsung_display_driver_data *vdd)
 
 	ret = ss_panel_data_read(vdd, RX_LDI_DEBUG2, &err_fg, LEVEL2_KEY);
 	if (ret) {
-		LCD_ERR("fail to read errfg(ret=%d)\n", ret);
+		if (ret != -ENOENT)
+			LCD_ERR("fail to read errfg(ret=%d)\n", ret);
 		return ret;
 	}
 
@@ -586,7 +588,8 @@ int ss_read_rddsm(struct samsung_display_driver_data *vdd)
 
 	ret = ss_panel_data_read(vdd, RX_LDI_DEBUG3, &rddsm, LEVEL_KEY_NONE);
 	if (ret) {
-		LCD_ERR("fail to read rddsm(ret=%d)\n", ret);
+		if (ret != -ENOENT)
+			LCD_ERR("fail to read rddsm(ret=%d)\n", ret);
 		return ret;
 	}
 
@@ -609,7 +612,8 @@ int ss_read_dsierr(struct samsung_display_driver_data *vdd)
 
 	ret = ss_panel_data_read(vdd, RX_LDI_DEBUG4, &dsi_err, LEVEL1_KEY);
 	if (ret) {
-		LCD_ERR("fail to read dsierr(ret=%d)\n", ret);
+		if (ret != -ENOENT)
+			LCD_ERR("fail to read dsierr(ret=%d)\n", ret);
 		return ret;
 	}
 
@@ -632,7 +636,8 @@ int ss_read_self_diag(struct samsung_display_driver_data *vdd)
 
 	ret = ss_panel_data_read(vdd, RX_LDI_DEBUG5, &self_diag, LEVEL_KEY_NONE);
 	if (ret) {
-		LCD_ERR("fail to read rddpm(ret=%d)\n", ret);
+		if (ret != -ENOENT)
+			LCD_ERR("fail to read rddpm(ret=%d)\n", ret);
 		return ret;
 	}
 

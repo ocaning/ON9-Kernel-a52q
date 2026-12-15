@@ -2179,6 +2179,9 @@ int ss_panel_data_read_no_gpara(struct samsung_display_driver_data *vdd,
 
 	/* samsung mipi rx cmd feature supports only one command */
 	set = ss_get_cmds(vdd, type);
+	/* a52q: bu panelde tanimli olmayan okuma komutu (or. ldi_debug*_rx_cmds_revA) */
+	if (SS_IS_CMDS_NULL(set))
+		return -ENOENT;
 	if (SS_IS_CMDS_NULL(set) || !ss_is_read_cmd(set)) {
 		LCD_ERR("invalid set(%d): %s\n", type, ss_get_cmd_name(type));
 		return -EINVAL;
@@ -2264,6 +2267,9 @@ int ss_panel_data_read_gpara(struct samsung_display_driver_data *vdd,
 
 	/* samsung mipi rx cmd feature supports only one command */
 	set = ss_get_cmds(vdd, type);
+	/* a52q: bu panelde tanimli olmayan okuma komutu (or. ldi_debug*_rx_cmds_revA) */
+	if (SS_IS_CMDS_NULL(set))
+		return -ENOENT;
 	if (SS_IS_CMDS_NULL(set) || !ss_is_read_cmd(set)) {
 		LCD_ERR("invalid set(%d): %s\n", type, ss_get_cmd_name(type));
 		return -EINVAL;

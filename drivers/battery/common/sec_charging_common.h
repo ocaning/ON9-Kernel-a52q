@@ -643,8 +643,9 @@ static inline struct power_supply *get_power_supply_by_name(char *name)
 	int ret = 0;	\
 	psy = get_power_supply_by_name((name));	\
 	if (!psy) {	\
-		pr_err("%s: Fail to "#function" psy (%s)\n",	\
-			__func__, (name));	\
+		if ((name))	\
+			pr_err("%s: Fail to "#function" psy (%s)\n",	\
+				__func__, (name));	\
 		value.intval = 0;	\
 		ret = -ENOENT;	\
 	} else {	\

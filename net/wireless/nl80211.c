@@ -1631,6 +1631,10 @@ static int nl80211_send_wiphy(struct cfg80211_registered_device *rdev,
 				rdev->wiphy.max_sched_scan_plan_iterations))
 			goto nla_put_failure;
 
+		/* a52q: Android 17 wificond NL80211_ATTR_MAX_NUM_AKM_SUITES (316) okuyor; 4.14'te yok, sinir NL80211_MAX_NR_AKM_SUITES */
+		if (nla_put_u16(msg, 316, NL80211_MAX_NR_AKM_SUITES))
+			goto nla_put_failure;
+
 		if ((rdev->wiphy.flags & WIPHY_FLAG_IBSS_RSN) &&
 		    nla_put_flag(msg, NL80211_ATTR_SUPPORT_IBSS_RSN))
 			goto nla_put_failure;

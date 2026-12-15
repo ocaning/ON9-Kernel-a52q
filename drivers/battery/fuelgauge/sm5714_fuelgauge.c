@@ -2061,6 +2061,9 @@ static int sm5714_fg_set_property(struct power_supply *psy,
 		sm5714_fuelgauge_parse_dt(fuelgauge);
 		break;
 #endif
+	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		/* a52q: sec_bat_set_charge bunu yakit olcere de gonderiyor; sm5714 FG icin islem gerekmez */
+		break;
 	case POWER_SUPPLY_PROP_MAX ... POWER_SUPPLY_EXT_PROP_MAX:
 		switch (ext_psp) {
 		case POWER_SUPPLY_EXT_PROP_FGSRC_SWITCHING:

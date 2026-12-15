@@ -151,6 +151,15 @@
 #define FTRACE_EVENTS()
 #endif
 
+#ifdef CONFIG_BPF_EVENTS
+#define BPF_RAW_TP() . = ALIGN(32);					\
+			VMLINUX_SYMBOL(__start__bpf_raw_tp) = .;	\
+			KEEP(*(__bpf_raw_tp_map))			\
+			VMLINUX_SYMBOL(__stop__bpf_raw_tp) = .;
+#else
+#define BPF_RAW_TP()
+#endif
+
 #ifdef CONFIG_TRACING
 #define TRACE_PRINTKS() VMLINUX_SYMBOL(__start___trace_bprintk_fmt) = .;      \
 			 KEEP(*(__trace_printk_fmt)) /* Trace_printk fmt' pointer */ \
@@ -239,6 +248,7 @@
 	VMLINUX_SYMBOL(__stop___verbose) = .;				\
 	LIKELY_PROFILE()		       				\
 	BRANCH_PROFILE()						\
+	BPF_RAW_TP()							\
 	TRACE_PRINTKS()							\
 	TRACEPOINT_STR()
 

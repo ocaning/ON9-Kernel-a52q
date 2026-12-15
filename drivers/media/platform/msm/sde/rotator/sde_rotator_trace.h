@@ -333,5 +333,7 @@ TRACE_EVENT(sde_rot_evtlog,
 	*		defined(TRACE_HEADER_MULTI_READ)
 	*/
 
+/* rot_entry_template has 18 arguments, too many for a raw tracepoint */
+#define TRACE_NO_BPF_PROBE
 /* This part must be outside protection */
 #include <trace/define_trace.h>

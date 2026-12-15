@@ -95,6 +95,13 @@
 #ifdef TRACEPOINTS_ENABLED
 #include <trace/trace_events.h>
 #include <trace/perf.h>
+/*
+ * A raw tracepoint program gets at most 12 arguments.  A header whose events
+ * have more defines TRACE_NO_BPF_PROBE, they stay usable as normal events.
+ */
+#ifndef TRACE_NO_BPF_PROBE
+#include <trace/bpf_probe.h>
+#endif
 #endif
 
 #undef TRACE_EVENT

@@ -58,6 +58,20 @@ config SECURITY_SELINUX_DISABLE
 
 	  If you are unsure how to answer this question, answer N.
 
+config SECURITY_SELINUX_LOG_ONLY
+	bool "Log SELinux denials without blocking them"
+	depends on SECURITY_SELINUX && SECURITY_SELINUX_DEVELOP
+	default n
+	help
+	  Keep the enforcing mode set through selinuxfs in selinux_state only.
+	  Userspace reads back the mode it has set, denials are logged, but the
+	  access vector cache never refuses an access.
+
+	  This is NOT a secure configuration.  It is meant for a system whose
+	  policy has not been completed for this kernel and vendor image yet.
+
+	  If you are unsure how to answer this question, answer N.
+
 config SECURITY_SELINUX_DEVELOP
 	bool "NSA SELinux Development Support"
 	depends on SECURITY_SELINUX

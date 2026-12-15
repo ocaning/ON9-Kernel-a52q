@@ -118,12 +118,21 @@ extern struct selinux_state selinux_state;
 extern int selinux_enforcing;
 static inline bool enforcing_enabled(struct selinux_state *state)
 {
+#ifdef CONFIG_SECURITY_SELINUX_LOG_ONLY
+	return READ_ONCE(state->enforcing);
+#else
 	return selinux_enforcing; // SEC_SELINUX_PORTING_COMMON Change to use RKP
+#endif
 }
 
 static inline void enforcing_set(struct selinux_state *state, bool value)
 {
+#ifdef CONFIG_SECURITY_SELINUX_LOG_ONLY
+	/* avc_denied() looks at selinux_enforcing, which stays 0 */
+	WRITE_ONCE(state->enforcing, value);
+#else
 	selinux_enforcing = value; // SEC_SELINUX_PORTING_COMMON Change to use RKP
+#endif
 }
 #else
 static inline bool enforcing_enabled(struct selinux_state *state)

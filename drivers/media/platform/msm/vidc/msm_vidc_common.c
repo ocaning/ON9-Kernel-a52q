@@ -4263,6 +4263,8 @@ static void populate_frame_data(struct vidc_frame_data *data,
 
 	tag_data.index = vb->index;
 	tag_data.type = vb->type;
+	tag_data.input_tag = 0;
+	tag_data.output_tag = 0;
 
 	msm_comm_fetch_tags(inst, &tag_data);
 	data->input_tag = tag_data.input_tag;

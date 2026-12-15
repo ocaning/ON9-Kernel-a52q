@@ -31,6 +31,8 @@ int inet_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 int inet_shutdown(struct socket *sock, int how);
 int inet_listen(struct socket *sock, int backlog);
 void inet_sock_destruct(struct sock *sk);
+/* a BPF_CGROUP_INET{4,6}_BIND program waived the privileged port check */
+#define BIND_NO_CAP_NET_BIND_SERVICE	(1 << 3)
 int inet_bind(struct socket *sock, struct sockaddr *uaddr, int addr_len);
 int inet_getname(struct socket *sock, struct sockaddr *uaddr, int *uaddr_len,
 		 int peer);

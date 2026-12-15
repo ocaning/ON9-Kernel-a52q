@@ -744,6 +744,9 @@ static int rpmh_arc_votes_init(struct kgsl_device *device,
 		return -EINVAL;
 	}
 
+	dev_info(&gmu->pdev->dev, "%s: %u DCVS levels, RPMh rail has %u\n",
+			debug_strs[type], num_freqs, pri_rail->num);
+
 	if (num_freqs > pri_rail->num) {
 		dev_err(&gmu->pdev->dev,
 			"%s defined more DCVS levels than RPMh can support\n",

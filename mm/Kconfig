@@ -920,3 +920,8 @@ config MAX_DIRTY_THRESH_PAGES
 	 (Setting dirty_bytes disables this option.)
 
 source "mm/sec_mm/Kconfig"
+
+config HAVE_ARCH_USERFAULTFD_MINOR
+	bool
+	help
+	  Arch has userfaultfd minor fault support

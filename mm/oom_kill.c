@@ -23,6 +23,7 @@
 #include <linux/gfp.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/cred.h>
 #include <linux/sched/coredump.h>
 #include <linux/sched/task.h>
 #include <linux/swap.h>
@@ -719,7 +720,12 @@ static void mark_oom_victim(struct task_struct *tsk)
 	 */
 	__thaw_task(tsk);
 	atomic_inc(&oom_victims);
-	trace_mark_victim(tsk->pid);
+	if (trace_mark_victim_enabled()) {
+		const struct cred *cred = get_task_cred(tsk);
+
+		trace_mark_victim(tsk, from_kuid(&init_user_ns, cred->uid));
+		put_cred(cred);
+	}
 }
 
 /**

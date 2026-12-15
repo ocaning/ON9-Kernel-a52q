@@ -40,4 +40,12 @@ config DEBUG_DMA_BUF_REF
 	  matching the get/put call stacks.  This feature consumes extra memory
 	  in order to save the stack traces using STACKDEPOT.
 
+config DMABUF_HEAPS
+	bool "DMA-BUF userland memory heaps (system, system-uncached)"
+	select DMA_SHARED_BUFFER
+	help
+	  Creates /dev/dma_heap/system and /dev/dma_heap/system-uncached.
+	  Android 17's libdmabufheap has no ION fallback any more and needs
+	  them. ION stays in use for the vendor side.
+
 endmenu

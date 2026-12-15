@@ -87,6 +87,12 @@ struct kgsl_mmu_ops {
 	struct kgsl_memdesc* (*mmu_get_qtimer_global_entry)(void);
 };
 
+#ifdef CONFIG_TRACE_GPU_MEM
+void kgsl_trace_gpu_mem_total(s64 delta);
+#else
+static inline void kgsl_trace_gpu_mem_total(s64 delta) { }
+#endif
+
 struct kgsl_mmu_pt_ops {
 	int (*mmu_map)(struct kgsl_pagetable *pt,
 			struct kgsl_memdesc *memdesc);

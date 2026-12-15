@@ -310,8 +310,10 @@ static inline int kgsl_allocate_global(struct kgsl_device *device,
 		}
 	}
 
-	if (ret == 0)
+	if (ret == 0) {
 		kgsl_mmu_add_global(device, memdesc, name);
+		kgsl_trace_gpu_mem_total(memdesc->size);
+	}
 
 	return ret;
 }
@@ -330,6 +332,7 @@ static inline void kgsl_free_global(struct kgsl_device *device,
 		struct kgsl_memdesc *memdesc)
 {
 	kgsl_mmu_remove_global(device, memdesc);
+	kgsl_trace_gpu_mem_total(-(s64)memdesc->size);
 	kgsl_sharedmem_free(memdesc);
 }
 

@@ -29,6 +29,44 @@
 #include <linux/delay.h>
 #endif
 
+#ifdef CONFIG_TRACE_GPU_MEM
+#include <trace/events/gpu_mem.h>
+
+static atomic64_t gpu_mem_total = ATOMIC64_INIT(0);
+
+/*
+ * Memory the GPU driver allocated plus every imported buffer once, no matter
+ * how many processes map it.
+ */
+void kgsl_trace_gpu_mem_total(s64 delta)
+{
+	trace_gpu_mem_total(0, 0, atomic64_add_return(delta, &gpu_mem_total));
+}
+
+/* a process pagetable is named after the pid */
+static void trace_pagetable_mem(struct kgsl_pagetable *pagetable)
+{
+	if (pagetable->name == KGSL_MMU_GLOBAL_PT ||
+			pagetable->name == KGSL_MMU_SECURE_PT)
+		return;
+
+	trace_gpu_mem_total(0, pagetable->name,
+		atomic_long_read(&pagetable->stats.mapped));
+}
+#else
+static void trace_pagetable_mem(struct kgsl_pagetable *pagetable) { }
+#endif
+
+/*
+ * Imported buffers are counted when they are imported and global ones when
+ * they are allocated, not for each mapping.
+ */
+static bool counts_for_total(struct kgsl_memdesc *memdesc)
+{
+	return !kgsl_memdesc_is_global(memdesc) &&
+		kgsl_memdesc_usermem_type(memdesc) == KGSL_MEM_ENTRY_KERNEL;
+}
+
 static void pagetable_remove_sysfs_objects(struct kgsl_pagetable *pagetable);
 
 static void _deferred_destroy(struct work_struct *ws)
@@ -442,6 +480,9 @@ kgsl_mmu_map(struct kgsl_pagetable *pagetable,
 		atomic_inc(&pagetable->stats.entries);
 		KGSL_STATS_ADD(size, &pagetable->stats.mapped,
 				&pagetable->stats.max_mapped);
+		trace_pagetable_mem(pagetable);
+		if (counts_for_total(memdesc))
+			kgsl_trace_gpu_mem_total(size);
 
 		/* This is needed for non-sparse mappings */
 		memdesc->priv |= KGSL_MEMDESC_MAPPED;
@@ -533,6 +574,9 @@ kgsl_mmu_unmap(struct kgsl_pagetable *pagetable,
 
 		atomic_dec(&pagetable->stats.entries);
 		atomic_long_sub(size, &pagetable->stats.mapped);
+		trace_pagetable_mem(pagetable);
+		if (counts_for_total(memdesc))
+			kgsl_trace_gpu_mem_total(-(s64)size);
 
 		if (!kgsl_memdesc_is_global(memdesc))
 			memdesc->priv &= ~KGSL_MEMDESC_MAPPED;

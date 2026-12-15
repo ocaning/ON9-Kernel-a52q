@@ -662,10 +662,17 @@ enum adreno_device_flags {
  * kernel profiling buffer
  * @started: Number of GPU ticks at start of the drawobj
  * @retired: Number of GPU ticks at the end of the drawobj
+ * @ctx_start: Number of GPU ticks of the context at start of the drawobj
+ * @ctx_end: Number of GPU ticks of the context at the end of the drawobj
+ *
+ * The context ticks stand still while the context is preempted.  Only A6XX
+ * has them.
  */
 struct adreno_drawobj_profile_entry {
 	uint64_t started;
 	uint64_t retired;
+	uint64_t ctx_start;
+	uint64_t ctx_end;
 };
 
 #define ADRENO_DRAWOBJ_PROFILE_COUNT \

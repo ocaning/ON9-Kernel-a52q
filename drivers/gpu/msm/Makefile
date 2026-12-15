@@ -13,6 +13,7 @@ msm_kgsl_core-y = \
 	kgsl_events.o \
 	kgsl_pool.o \
 	kgsl_gmu_core.o \
+	kgsl_work_period.o \
 	kgsl_gmu.o \
 	kgsl_rgmu.o \
 	kgsl_hfi.o

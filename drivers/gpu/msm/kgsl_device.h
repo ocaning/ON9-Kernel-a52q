@@ -30,6 +30,7 @@
 #include "kgsl_sharedmem.h"
 #include "kgsl_drawobj.h"
 #include "kgsl_gmu_core.h"
+#include "kgsl_work_period.h"
 
 #define KGSL_IOCTL_FUNC(_cmd, _func) \
 	[_IOC_NR((_cmd))] = \
@@ -483,6 +484,8 @@ struct kgsl_process_private {
 	int fd_count;
 	atomic_t ctxt_count;
 	spinlock_t ctxt_count_lock;
+	/* GPU time of the uid, NULL if there was no memory for it */
+	struct kgsl_work_period *period;
 };
 
 /**

@@ -1568,6 +1568,10 @@ struct f2fs_sec_heimdallfs_stat {
 	u64 nr_comp_saved_blks;
 };
 
+/* range of the readahead multiplier for POSIX_FADV_SEQUENTIAL files */
+#define MIN_RA_MUL	2
+#define MAX_RA_MUL	256
+
 struct f2fs_sb_info {
 	struct super_block *sb;			/* pointer to VFS super block */
 	struct proc_dir_entry *s_proc;		/* proc entry */
@@ -1650,6 +1654,7 @@ struct f2fs_sb_info {
 	loff_t max_file_blocks;			/* max block index of file */
 	int dir_level;				/* directory level */
 	int readdir_ra;				/* readahead inode in readdir */
+	int seq_file_ra_mul;			/* multiplier for ra_pages of seq. files in fadvise */
 
 	block_t user_block_count;		/* # of user blocks */
 	block_t total_valid_block_count;	/* # of valid blocks */

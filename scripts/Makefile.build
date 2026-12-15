@@ -637,9 +637,22 @@ cmd_link_multi-link = $(LD) $(ld_flags) -r -o $@ $(link_multi_deps) $(cmd_secana
 
 ifdef CONFIG_THIN_ARCHIVES
   quiet_cmd_link_multi-y = AR      $@
+ifdef CONFIG_LTO_CLANG
+  cmd_link_multi-y = $(file >$@.prq,$(filter-out FORCE,$^)) \
+	$(file >$@.dep,$(link_multi_deps)) \
+	rm -f $@.symversions; \
+	for i in $$(cat $@.prq); do \
+		if [ -f $$i.symversions ]; then \
+			cat $$i.symversions >> $@.symversions; \
+		fi; \
+	done; \
+	rm -f $@; $(AR) rcSTP$(KBUILD_ARFLAGS) $@ $$(cat $@.dep) \
+	$(update_lto_symtable); rm -f $@.prq $@.dep
+else
   cmd_link_multi-y = $(update_lto_symversions) \
 	rm -f $@; $(AR) rcSTP$(KBUILD_ARFLAGS) $@ $(link_multi_deps) \
 	$(update_lto_symtable)
+endif
 else
   quiet_cmd_link_multi-y = LD      $@
   cmd_link_multi-y = $(cmd_link_multi-link)

@@ -1525,6 +1525,28 @@ config BPF_JIT_ALWAYS_ON
 	  Enables BPF JIT and removes BPF interpreter to avoid
 	  speculative execution of BPF instructions by the interpreter
 
+
+config BPF_UNPRIV_DEFAULT_OFF
+	bool "Disable unprivileged BPF by default"
+	depends on BPF_SYSCALL
+	help
+	  Disables unprivileged BPF by default by setting the corresponding
+	  /proc/sys/kernel/unprivileged_bpf_disabled knob to 2. An admin can
+	  still reenable it by setting it to 0 later on, or permanently
+	  disable it by setting it to 1.
+
+config BPF_TRAMPOLINE
+	def_bool n
+
+config BPF_NET_OFFLOAD
+	def_bool n
+
+config BPF_NETNS
+	def_bool n
+
+config BPF_REUSEPORT_ARRAY
+	def_bool n
+
 config SHMEM
 	bool "Use full shmem filesystem" if EXPERT
 	default y

@@ -1,409 +1,311 @@
-/* Copyright (c) 2017 Covalent IO, Inc. http://covalent.io
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * BPF_MAP_TYPE_DEVMAP_HASH: network devices, looked up with any u32 key.
  *
- * This program is free software; you can redistribute it and/or
- * modify it under the terms of version 2 of the GNU General Public
- * License as published by the Free Software Foundation.
- *
- * This program is distributed in the hope that it will be useful, but
- * WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
- * General Public License for more details.
- */
-
-/* Devmaps primary use is as a backend map for XDP BPF helper call
- * bpf_redirect_map(). Because XDP is mostly concerned with performance we
- * spent some effort to ensure the datapath with redirect maps does not use
- * any locking. This is a quick note on the details.
- *
- * We have three possible paths to get into the devmap control plane bpf
- * syscalls, bpf programs, and driver side xmit/flush operations. A bpf syscall
- * will invoke an update, delete, or lookup operation. To ensure updates and
- * deletes appear atomic from the datapath side xchg() is used to modify the
- * netdev_map array. Then because the datapath does a lookup into the netdev_map
- * array (read-only) from an RCU critical section we use call_rcu() to wait for
- * an rcu grace period before free'ing the old data structures. This ensures the
- * datapath always has a valid copy. However, the datapath does a "flush"
- * operation that pushes any pending packets in the driver outside the RCU
- * critical section. Each bpf_dtab_netdev tracks these pending operations using
- * an atomic per-cpu bitmap. The bpf_dtab_netdev object will not be destroyed
- * until all bits are cleared indicating outstanding flush operations have
- * completed.
- *
- * BPF syscalls may race with BPF program calls on any of the update, delete
- * or lookup operations. As noted above the xchg() operation also keep the
- * netdev_map consistent in this case. From the devmap side BPF programs
- * calling into these operations are the same as multiple user space threads
- * making system calls.
- *
- * Finally, any of the above may race with a netdev_unregister notifier. The
- * unregister notifier must search for net devices in the map structure that
- * contain a reference to the net device and remove them. This is a two step
- * process (a) dereference the bpf_dtab_netdev object in netdev_map and (b)
- * check to see if the ifindex is the same as the net_device being removed.
- * When removing the dev a cmpxchg() is used to ensure the correct dev is
- * removed, in the case of a concurrent update or delete operation it is
- * possible that the initially referenced dev is no longer in the map. As the
- * notifier hook walks the map we know that new dev references can not be
- * added by the user because core infrastructure ensures dev_get_by_index()
- * calls will fail at this point.
+ * Android's tethering keeps its interfaces in such a map (tether_dev_map).
+ * An entry holds a reference to its device and goes away with it, as in
+ * newer kernels.  There is no XDP redirect into the map, XDP programs can
+ * not be loaded on this kernel.
  */
 #include <linux/bpf.h>
 #include <linux/filter.h>
+#include <linux/log2.h>
+#include <linux/netdevice.h>
+#include <linux/nsproxy.h>
+#include <linux/rculist.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
 
 #define DEV_CREATE_FLAG_MASK \
 	(BPF_F_NUMA_NODE | BPF_F_RDONLY | BPF_F_WRONLY)
 
-struct bpf_dtab_netdev {
+struct dev_map_entry {
+	struct hlist_node node;
 	struct net_device *dev;
-	struct bpf_dtab *dtab;
-	unsigned int bit;
 	struct rcu_head rcu;
+	u32 key;
+	/* what a lookup returns */
+	u32 ifindex;
 };
 
-struct bpf_dtab {
+struct dev_map {
 	struct bpf_map map;
-	struct bpf_dtab_netdev **netdev_map;
-	unsigned long __percpu *flush_needed;
 	struct list_head list;
+	struct hlist_head *buckets;
+	u32 n_buckets;
+	/* protects the buckets and items */
+	spinlock_t lock;
+	u32 items;
 };
 
-static DEFINE_SPINLOCK(dev_map_lock);
+/* all maps, so that a device which goes away can be dropped from them */
+static DEFINE_SPINLOCK(dev_map_list_lock);
 static LIST_HEAD(dev_map_list);
 
-static u64 dev_map_bitmap_size(const union bpf_attr *attr)
+static struct dev_map *to_dev_map(struct bpf_map *map)
 {
-	return BITS_TO_LONGS((u64) attr->max_entries) * sizeof(unsigned long);
+	return container_of(map, struct dev_map, map);
+}
+
+static struct hlist_head *dev_map_bucket(struct dev_map *dmap, u32 key)
+{
+	return &dmap->buckets[key & (dmap->n_buckets - 1)];
 }
 
 static struct bpf_map *dev_map_alloc(union bpf_attr *attr)
 {
-	struct bpf_dtab *dtab;
-	int err = -EINVAL;
-	u64 cost;
+	struct dev_map *dmap;
+	int err;
+	u32 i;
 
 	if (!capable(CAP_NET_ADMIN))
 		return ERR_PTR(-EPERM);
 
-	/* check sanity of attributes */
-	if (attr->max_entries == 0 || attr->key_size != 4 ||
-	    attr->value_size != 4 || attr->map_flags & ~DEV_CREATE_FLAG_MASK)
+	/* the 8 byte value with an XDP program in it is not supported */
+	if (attr->max_entries == 0 || attr->max_entries > 1U << 31 ||
+	    attr->key_size != sizeof(u32) || attr->value_size != sizeof(u32) ||
+	    attr->map_flags & ~DEV_CREATE_FLAG_MASK)
 		return ERR_PTR(-EINVAL);
 
-	dtab = kzalloc(sizeof(*dtab), GFP_USER);
-	if (!dtab)
+	/* a lookup returns a pointer into the entry, programs must not write */
+	attr->map_flags |= BPF_F_RDONLY_PROG;
+
+	dmap = kzalloc(sizeof(*dmap), GFP_USER);
+	if (!dmap)
 		return ERR_PTR(-ENOMEM);
 
-	/* mandatory map attributes */
-	dtab->map.map_type = attr->map_type;
-	dtab->map.key_size = attr->key_size;
-	dtab->map.value_size = attr->value_size;
-	dtab->map.max_entries = attr->max_entries;
-	dtab->map.map_flags = attr->map_flags;
-	dtab->map.numa_node = bpf_map_attr_numa_node(attr);
+	bpf_map_init_from_attr(&dmap->map, attr);
+	spin_lock_init(&dmap->lock);
+	dmap->n_buckets = roundup_pow_of_two(dmap->map.max_entries);
 
-	/* make sure page count doesn't overflow */
-	cost = (u64) dtab->map.max_entries * sizeof(struct bpf_dtab_netdev *);
-	cost += dev_map_bitmap_size(attr) * num_possible_cpus();
-	if (cost >= U32_MAX - PAGE_SIZE)
-		goto free_dtab;
-
-	dtab->map.pages = round_up(cost, PAGE_SIZE) >> PAGE_SHIFT;
-
-	/* if map size is larger than memlock limit, reject it early */
-	err = bpf_map_precharge_memlock(dtab->map.pages);
+	err = bpf_map_charge_init(&dmap->map.memory,
+				  (u64)dmap->n_buckets * sizeof(*dmap->buckets));
 	if (err)
-		goto free_dtab;
+		goto free_map;
 
-	err = -ENOMEM;
+	dmap->buckets = bpf_map_area_alloc((u64)dmap->n_buckets *
+					   sizeof(*dmap->buckets),
+					   dmap->map.numa_node);
+	if (!dmap->buckets) {
+		err = -ENOMEM;
+		goto free_charge;
+	}
+	for (i = 0; i < dmap->n_buckets; i++)
+		INIT_HLIST_HEAD(&dmap->buckets[i]);
 
-	/* A per cpu bitfield with a bit per possible net device */
-	dtab->flush_needed = __alloc_percpu_gfp(dev_map_bitmap_size(attr),
-						__alignof__(unsigned long),
-						GFP_KERNEL | __GFP_NOWARN);
-	if (!dtab->flush_needed)
-		goto free_dtab;
+	spin_lock(&dev_map_list_lock);
+	list_add_tail_rcu(&dmap->list, &dev_map_list);
+	spin_unlock(&dev_map_list_lock);
 
-	dtab->netdev_map = bpf_map_area_alloc(dtab->map.max_entries *
-					      sizeof(struct bpf_dtab_netdev *),
-					      dtab->map.numa_node);
-	if (!dtab->netdev_map)
-		goto free_dtab;
+	return &dmap->map;
 
-	spin_lock(&dev_map_lock);
-	list_add_tail_rcu(&dtab->list, &dev_map_list);
-	spin_unlock(&dev_map_lock);
-
-	return &dtab->map;
-free_dtab:
-	free_percpu(dtab->flush_needed);
-	kfree(dtab);
+free_charge:
+	bpf_map_charge_finish(&dmap->map.memory);
+free_map:
+	kfree(dmap);
 	return ERR_PTR(err);
+}
+
+static void dev_map_free_entry(struct rcu_head *rcu)
+{
+	struct dev_map_entry *entry;
+
+	entry = container_of(rcu, struct dev_map_entry, rcu);
+	dev_put(entry->dev);
+	kfree(entry);
+}
+
+/* called with dmap->lock held */
+static void dev_map_remove(struct dev_map *dmap, struct dev_map_entry *entry)
+{
+	hlist_del_rcu(&entry->node);
+	dmap->items--;
+	call_rcu(&entry->rcu, dev_map_free_entry);
 }
 
 static void dev_map_free(struct bpf_map *map)
 {
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	int i, cpu;
+	struct dev_map *dmap = to_dev_map(map);
+	struct dev_map_entry *entry;
+	struct hlist_node *next;
+	u32 i;
 
-	/* At this point bpf_prog->aux->refcnt == 0 and this map->refcnt == 0,
-	 * so the programs (can be more than one that used this map) were
-	 * disconnected from events. Wait for outstanding critical sections in
-	 * these programs to complete. The rcu critical section only guarantees
-	 * no further reads against netdev_map. It does __not__ ensure pending
-	 * flush operations (if any) are complete.
-	 */
+	spin_lock(&dev_map_list_lock);
+	list_del_rcu(&dmap->list);
+	spin_unlock(&dev_map_list_lock);
 
-	spin_lock(&dev_map_lock);
-	list_del_rcu(&dtab->list);
-	spin_unlock(&dev_map_lock);
-
+	/* programs and the notifier may still look at the map */
 	synchronize_rcu();
 
-	/* Make sure prior __dev_map_entry_free() have completed. */
-	rcu_barrier();
+	spin_lock_bh(&dmap->lock);
+	for (i = 0; i < dmap->n_buckets; i++)
+		hlist_for_each_entry_safe(entry, next, &dmap->buckets[i], node)
+			dev_map_remove(dmap, entry);
+	spin_unlock_bh(&dmap->lock);
 
-	/* To ensure all pending flush operations have completed wait for flush
-	 * bitmap to indicate all flush_needed bits to be zero on _all_ cpus.
-	 * Because the above synchronize_rcu() ensures the map is disconnected
-	 * from the program we can assume no new bits will be set.
-	 */
-	for_each_online_cpu(cpu) {
-		unsigned long *bitmap = per_cpu_ptr(dtab->flush_needed, cpu);
-
-		while (!bitmap_empty(bitmap, dtab->map.max_entries))
-			cond_resched();
-	}
-
-	for (i = 0; i < dtab->map.max_entries; i++) {
-		struct bpf_dtab_netdev *dev;
-
-		dev = dtab->netdev_map[i];
-		if (!dev)
-			continue;
-
-		dev_put(dev->dev);
-		kfree(dev);
-	}
-
-	free_percpu(dtab->flush_needed);
-	bpf_map_area_free(dtab->netdev_map);
-	kfree(dtab);
+	/* the entries do not point to the map, they can outlive it */
+	bpf_map_area_free(dmap->buckets);
+	kfree(dmap);
 }
 
-static int dev_map_get_next_key(struct bpf_map *map, void *key, void *next_key)
+static struct dev_map_entry *dev_map_find(struct dev_map *dmap, u32 key)
 {
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	u32 index = key ? *(u32 *)key : U32_MAX;
-	u32 *next = next_key;
+	struct dev_map_entry *entry;
 
-	if (index >= dtab->map.max_entries) {
-		*next = 0;
-		return 0;
-	}
+	hlist_for_each_entry_rcu(entry, dev_map_bucket(dmap, key), node)
+		if (entry->key == key)
+			return entry;
 
-	if (index == dtab->map.max_entries - 1)
-		return -ENOENT;
-	*next = index + 1;
-	return 0;
-}
-
-void __dev_map_insert_ctx(struct bpf_map *map, u32 bit)
-{
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	unsigned long *bitmap = this_cpu_ptr(dtab->flush_needed);
-
-	__set_bit(bit, bitmap);
-}
-
-/* __dev_map_flush is called from xdp_do_flush_map() which _must_ be signaled
- * from the driver before returning from its napi->poll() routine. The poll()
- * routine is called either from busy_poll context or net_rx_action signaled
- * from NET_RX_SOFTIRQ. Either way the poll routine must complete before the
- * net device can be torn down. On devmap tear down we ensure the ctx bitmap
- * is zeroed before completing to ensure all flush operations have completed.
- */
-void __dev_map_flush(struct bpf_map *map)
-{
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	unsigned long *bitmap = this_cpu_ptr(dtab->flush_needed);
-	u32 bit;
-
-	for_each_set_bit(bit, bitmap, map->max_entries) {
-		struct bpf_dtab_netdev *dev = READ_ONCE(dtab->netdev_map[bit]);
-		struct net_device *netdev;
-
-		/* This is possible if the dev entry is removed by user space
-		 * between xdp redirect and flush op.
-		 */
-		if (unlikely(!dev))
-			continue;
-
-		__clear_bit(bit, bitmap);
-		netdev = dev->dev;
-		if (likely(netdev->netdev_ops->ndo_xdp_flush))
-			netdev->netdev_ops->ndo_xdp_flush(netdev);
-	}
-}
-
-/* rcu_read_lock (from syscall and BPF contexts) ensures that if a delete and/or
- * update happens in parallel here a dev_put wont happen until after reading the
- * ifindex.
- */
-struct net_device  *__dev_map_lookup_elem(struct bpf_map *map, u32 key)
-{
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	struct bpf_dtab_netdev *dev;
-
-	if (key >= map->max_entries)
-		return NULL;
-
-	dev = READ_ONCE(dtab->netdev_map[key]);
-	return dev ? dev->dev : NULL;
+	return NULL;
 }
 
 static void *dev_map_lookup_elem(struct bpf_map *map, void *key)
 {
-	struct net_device *dev = __dev_map_lookup_elem(map, *(u32 *)key);
+	struct dev_map_entry *entry = dev_map_find(to_dev_map(map), *(u32 *)key);
 
-	return dev ? &dev->ifindex : NULL;
+	return entry ? &entry->ifindex : NULL;
 }
 
-static void dev_map_flush_old(struct bpf_dtab_netdev *dev)
+static int dev_map_get_next_key(struct bpf_map *map, void *key, void *next_key)
 {
-	if (dev->dev->netdev_ops->ndo_xdp_flush) {
-		struct net_device *fl = dev->dev;
-		unsigned long *bitmap;
-		int cpu;
+	struct dev_map *dmap = to_dev_map(map);
+	struct dev_map_entry *entry;
+	struct hlist_node *node;
+	u32 i = 0;
 
-		for_each_online_cpu(cpu) {
-			bitmap = per_cpu_ptr(dev->dtab->flush_needed, cpu);
-			__clear_bit(dev->bit, bitmap);
-
-			fl->netdev_ops->ndo_xdp_flush(dev->dev);
-		}
+	entry = key ? dev_map_find(dmap, *(u32 *)key) : NULL;
+	if (entry) {
+		node = rcu_dereference_raw(hlist_next_rcu(&entry->node));
+		if (node)
+			goto found;
+		i = (entry->key & (dmap->n_buckets - 1)) + 1;
 	}
-}
 
-static void __dev_map_entry_free(struct rcu_head *rcu)
-{
-	struct bpf_dtab_netdev *dev;
+	for (; i < dmap->n_buckets; i++) {
+		node = rcu_dereference_raw(hlist_first_rcu(&dmap->buckets[i]));
+		if (node)
+			goto found;
+	}
 
-	dev = container_of(rcu, struct bpf_dtab_netdev, rcu);
-	dev_map_flush_old(dev);
-	dev_put(dev->dev);
-	kfree(dev);
-}
+	return -ENOENT;
 
-static int dev_map_delete_elem(struct bpf_map *map, void *key)
-{
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	struct bpf_dtab_netdev *old_dev;
-	int k = *(u32 *)key;
-
-	if (k >= map->max_entries)
-		return -EINVAL;
-
-	/* Use call_rcu() here to ensure any rcu critical sections have
-	 * completed, but this does not guarantee a flush has happened
-	 * yet. Because driver side rcu_read_lock/unlock only protects the
-	 * running XDP program. However, for pending flush operations the
-	 * dev and ctx are stored in another per cpu map. And additionally,
-	 * the driver tear down ensures all soft irqs are complete before
-	 * removing the net device in the case of dev_put equals zero.
-	 */
-	old_dev = xchg(&dtab->netdev_map[k], NULL);
-	if (old_dev)
-		call_rcu(&old_dev->rcu, __dev_map_entry_free);
+found:
+	*(u32 *)next_key = hlist_entry(node, struct dev_map_entry, node)->key;
 	return 0;
 }
 
 static int dev_map_update_elem(struct bpf_map *map, void *key, void *value,
-				u64 map_flags)
+			       u64 flags)
 {
-	struct bpf_dtab *dtab = container_of(map, struct bpf_dtab, map);
-	struct net *net = current->nsproxy->net_ns;
-	struct bpf_dtab_netdev *dev, *old_dev;
-	u32 i = *(u32 *)key;
+	struct dev_map *dmap = to_dev_map(map);
+	struct dev_map_entry *old, *new;
 	u32 ifindex = *(u32 *)value;
+	int err;
 
-	if (unlikely(map_flags > BPF_EXIST))
+	if (flags > BPF_EXIST || !ifindex)
 		return -EINVAL;
-	if (unlikely(i >= dtab->map.max_entries))
-		return -E2BIG;
-	if (unlikely(map_flags == BPF_NOEXIST))
-		return -EEXIST;
 
-	if (!ifindex) {
-		dev = NULL;
-	} else {
-		dev = kmalloc_node(sizeof(*dev), GFP_ATOMIC | __GFP_NOWARN,
-				   map->numa_node);
-		if (!dev)
-			return -ENOMEM;
+	new = kzalloc(sizeof(*new), GFP_ATOMIC | __GFP_NOWARN);
+	if (!new)
+		return -ENOMEM;
 
-		dev->dev = dev_get_by_index(net, ifindex);
-		if (!dev->dev) {
-			kfree(dev);
-			return -EINVAL;
-		}
+	new->key = *(u32 *)key;
+	new->ifindex = ifindex;
 
-		dev->bit = i;
-		dev->dtab = dtab;
+	spin_lock_bh(&dmap->lock);
+	/*
+	 * Under the lock: a device that unregisters is removed from the maps
+	 * after it can no longer be found, so it can not be added behind the
+	 * back of the notifier.
+	 */
+	new->dev = dev_get_by_index_rcu(current->nsproxy->net_ns, ifindex);
+	if (!new->dev) {
+		err = -EINVAL;
+		goto out_free;
 	}
 
-	/* Use call_rcu() here to ensure rcu critical sections have completed
-	 * Remembering the driver side flush operation will happen before the
-	 * net device is removed.
-	 */
-	old_dev = xchg(&dtab->netdev_map[i], dev);
-	if (old_dev)
-		call_rcu(&old_dev->rcu, __dev_map_entry_free);
+	old = dev_map_find(dmap, new->key);
+	if (old && flags == BPF_NOEXIST) {
+		err = -EEXIST;
+		goto out_free;
+	}
+	if (!old && flags == BPF_EXIST) {
+		err = -ENOENT;
+		goto out_free;
+	}
+	if (!old && dmap->items >= dmap->map.max_entries) {
+		err = -E2BIG;
+		goto out_free;
+	}
+
+	dev_hold(new->dev);
+	if (old)
+		dev_map_remove(dmap, old);
+	hlist_add_head_rcu(&new->node, dev_map_bucket(dmap, new->key));
+	dmap->items++;
+	spin_unlock_bh(&dmap->lock);
 
 	return 0;
+
+out_free:
+	spin_unlock_bh(&dmap->lock);
+	kfree(new);
+	return err;
 }
 
-const struct bpf_map_ops dev_map_ops = {
+static int dev_map_delete_elem(struct bpf_map *map, void *key)
+{
+	struct dev_map *dmap = to_dev_map(map);
+	struct dev_map_entry *entry;
+
+	spin_lock_bh(&dmap->lock);
+	entry = dev_map_find(dmap, *(u32 *)key);
+	if (entry)
+		dev_map_remove(dmap, entry);
+	spin_unlock_bh(&dmap->lock);
+
+	return entry ? 0 : -ENOENT;
+}
+
+const struct bpf_map_ops dev_map_hash_ops = {
+	.map_meta_equal = bpf_map_meta_equal,
 	.map_alloc = dev_map_alloc,
 	.map_free = dev_map_free,
 	.map_get_next_key = dev_map_get_next_key,
 	.map_lookup_elem = dev_map_lookup_elem,
 	.map_update_elem = dev_map_update_elem,
 	.map_delete_elem = dev_map_delete_elem,
+	.map_check_btf = map_check_no_btf,
 };
 
-static int dev_map_notification(struct notifier_block *notifier,
-				ulong event, void *ptr)
+static void dev_map_drop_device(struct dev_map *dmap, struct net_device *dev)
 {
-	struct net_device *netdev = netdev_notifier_info_to_dev(ptr);
-	struct bpf_dtab *dtab;
-	int i;
+	struct dev_map_entry *entry;
+	struct hlist_node *next;
+	u32 i;
 
-	switch (event) {
-	case NETDEV_UNREGISTER:
-		/* This rcu_read_lock/unlock pair is needed because
-		 * dev_map_list is an RCU list AND to ensure a delete
-		 * operation does not free a netdev_map entry while we
-		 * are comparing it against the netdev being unregistered.
-		 */
+	spin_lock_bh(&dmap->lock);
+	for (i = 0; i < dmap->n_buckets; i++)
+		hlist_for_each_entry_safe(entry, next, &dmap->buckets[i], node)
+			if (entry->dev == dev)
+				dev_map_remove(dmap, entry);
+	spin_unlock_bh(&dmap->lock);
+}
+
+static int dev_map_notification(struct notifier_block *nb, unsigned long event,
+				void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	struct dev_map *dmap;
+
+	/* sent again until the last reference is gone */
+	if (event == NETDEV_UNREGISTER) {
 		rcu_read_lock();
-		list_for_each_entry_rcu(dtab, &dev_map_list, list) {
-			for (i = 0; i < dtab->map.max_entries; i++) {
-				struct bpf_dtab_netdev *dev, *odev;
-
-				dev = READ_ONCE(dtab->netdev_map[i]);
-				if (!dev || netdev != dev->dev)
-					continue;
-				odev = cmpxchg(&dtab->netdev_map[i], dev, NULL);
-				if (dev == odev)
-					call_rcu(&dev->rcu,
-						 __dev_map_entry_free);
-			}
-		}
+		list_for_each_entry_rcu(dmap, &dev_map_list, list)
+			dev_map_drop_device(dmap, dev);
 		rcu_read_unlock();
-		break;
-	default:
-		break;
 	}
+
 	return NOTIFY_OK;
 }
 
@@ -413,8 +315,6 @@ static struct notifier_block dev_map_notifier = {
 
 static int __init dev_map_init(void)
 {
-	register_netdevice_notifier(&dev_map_notifier);
-	return 0;
+	return register_netdevice_notifier(&dev_map_notifier);
 }
-
 subsys_initcall(dev_map_init);

@@ -867,7 +867,6 @@ lto-clang-flags += -fvisibility=default $(call cc-option, -fsplit-lto-unit)
 LD_FLAGS_LTO_CLANG := -mllvm -import-instr-limit=5
 
 LDFLAGS += $(LD_FLAGS_LTO_CLANG)
-KBUILD_LDFLAGS_MODULE += $(LD_FLAGS_LTO_CLANG)
 
 KBUILD_LDFLAGS_MODULE += -T scripts/module-lto.lds
 

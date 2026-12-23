@@ -65,7 +65,10 @@ config SECURITY_SELINUX_LOG_ONLY
 	help
 	  Keep the enforcing mode set through selinuxfs in selinux_state only.
 	  Userspace reads back the mode it has set, denials are logged, but the
-	  access vector cache never refuses an access.
+	  access vector cache never refuses an access.  The only exceptions
+	  are apps reading hardware addresses over rtnetlink (RTM_GETLINK and
+	  RTM_GETNEIGH) and apps passing their pty to another process over
+	  binder, which are refused when the policy says so.
 
 	  This is NOT a secure configuration.  It is meant for a system whose
 	  policy has not been completed for this kernel and vendor image yet.

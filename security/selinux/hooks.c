@@ -86,6 +86,7 @@
 #include <linux/msg.h>
 #include <linux/shm.h>
 #include <linux/bpf.h>
+#include <linux/magic.h>
 	  
 #include "avc.h"
 #include "objsec.h"
@@ -2351,6 +2352,49 @@ static int selinux_binder_transfer_binder(const struct cred *from,
 			    NULL);
 }
 
+#ifdef CONFIG_SECURITY_SELINUX_LOG_ONLY
+/*
+ * Denials are only logged with this option.  The few checks below are enforced
+ * nevertheless when an app is the one asking; the loaded policy still decides
+ * and system processes are not affected.
+ */
+static bool enforce_for_app(const struct cred *cred)
+{
+	return enforcing_enabled(&selinux_state) &&
+	       from_kuid(&init_user_ns, cred->uid) % 100000 >= 10000;
+}
+
+static int avc_has_perm_enforce(u32 ssid, u32 tsid, u16 tclass, u32 requested,
+				struct common_audit_data *ad)
+{
+	struct av_decision avd;
+	int rc;
+
+	/* AVC_STRICT: a refused access must not be added to the cache */
+	rc = avc_has_perm_noaudit(&selinux_state, ssid, tsid, tclass,
+				  requested, AVC_STRICT, &avd);
+	if (rc && (avd.flags & AVD_FLAGS_PERMISSIVE))
+		return avc_has_perm(&selinux_state, ssid, tsid, tclass,
+				    requested, ad);
+
+	avc_audit(&selinux_state, ssid, tsid, tclass, requested, &avd, rc, ad,
+		  0);
+	return rc;
+}
+#else
+static inline bool enforce_for_app(const struct cred *cred)
+{
+	return false;
+}
+
+static inline int avc_has_perm_enforce(u32 ssid, u32 tsid, u16 tclass,
+				       u32 requested,
+				       struct common_audit_data *ad)
+{
+	return avc_has_perm(&selinux_state, ssid, tsid, tclass, requested, ad);
+}
+#endif
+
 static int selinux_binder_transfer_file(const struct cred *from,
 					const struct cred *to,
 					struct file *file)
@@ -2385,6 +2429,13 @@ static int selinux_binder_transfer_file(const struct cred *from,
 		return 0;
 
 	isec = backing_inode_security(dentry);
+
+	/* an app must not get another process to write to its terminal */
+	if (d_backing_inode(dentry)->i_sb->s_magic == DEVPTS_SUPER_MAGIC &&
+	    enforce_for_app(from))
+		return avc_has_perm_enforce(sid, isec->sid, isec->sclass,
+					    file_to_av(file), &ad);
+
 	return avc_has_perm(&selinux_state,
 			    sid, isec->sid, isec->sclass, file_to_av(file),
 			    &ad);
@@ -5412,6 +5463,32 @@ static int selinux_tun_dev_open(void *security)
 	return 0;
 }
 
+/*
+ * RTM_GETLINK returns the hardware address of the interfaces and RTM_GETNEIGH
+ * those of the other hosts on the network.  Android's policy keeps both from
+ * apps.
+ */
+static int nlmsg_has_perm(struct sock *sk, u32 perm)
+{
+	struct sk_security_struct *sksec = sk->sk_security;
+	struct common_audit_data ad;
+	struct lsm_network_audit net = {0,};
+
+	if (sksec->sclass != SECCLASS_NETLINK_ROUTE_SOCKET ||
+	    !(perm & (NETLINK_ROUTE_SOCKET__NLMSG_READPRIV |
+		      NETLINK_ROUTE_SOCKET__NLMSG_GETNEIGH)) ||
+	    sksec->sid == SECINITSID_KERNEL ||
+	    !enforce_for_app(current_cred()))
+		return sock_has_perm(sk, perm);
+
+	ad.type = LSM_AUDIT_DATA_NET;
+	ad.u.net = &net;
+	ad.u.net->sk = sk;
+
+	return avc_has_perm_enforce(current_sid(), sksec->sid, sksec->sclass,
+				    perm, &ad);
+}
+
 static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
 {
 	int rc = 0;
@@ -5437,7 +5514,7 @@ static int selinux_nlmsg_perm(struct sock *sk, struct sk_buff *skb)
 
 		rc = selinux_nlmsg_lookup(sclass, nlh->nlmsg_type, &perm);
 		if (rc == 0) {
-			rc = sock_has_perm(sk, perm);
+			rc = nlmsg_has_perm(sk, perm);
 			if (rc)
 				return rc;
 		} else if (rc == -EINVAL) {

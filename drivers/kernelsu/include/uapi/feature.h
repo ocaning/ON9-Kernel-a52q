@@ -12,6 +12,8 @@ enum ksu_feature_id {
 
     // custom extensions
     KSU_FEATURE_AVC_SPOOF = 10003,
+    // ON9 cloak (hide /data/adb from apps)
+    KSU_FEATURE_ON9_CLOAK = 10100,
 
     KSU_FEATURE_MAX
 };

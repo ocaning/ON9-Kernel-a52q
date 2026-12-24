@@ -72,4 +72,14 @@ config KSU_SYSCALL_TABLE_HOOK
 
 endchoice
 
+
+config ON9_CLOAK
+	bool "ON9: hide /data/adb from apps"
+	depends on KSU
+	default n
+	help
+	  Original, minimal root-path cloak for ON9. When turned on
+	  at runtime through the KSU feature channel, the /data/adb directory
+	  tree returns -ENOENT to non-root application processes. Default off.
+
 endmenu

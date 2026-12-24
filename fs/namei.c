@@ -46,6 +46,7 @@
 
 #include "internal.h"
 #include "mount.h"
+#include <linux/on9_cloak.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/namei.h>
@@ -2511,6 +2512,10 @@ static int filename_lookup(int dfd, struct filename *name, unsigned flags,
 
 	if (likely(!retval))
 		audit_inode(name, path->dentry, flags & LOOKUP_PARENT);
+	if (likely(!retval) && unlikely(on9_cloak_deny(path->dentry))) {
+		path_put(path);
+		retval = -ENOENT;
+	}
 	restore_nameidata();
 	putname(name);
 	return retval;
@@ -3751,6 +3756,10 @@ struct file *do_filp_open(int dfd, struct filename *pathname,
 		filp = path_openat(&nd, op, flags);
 	if (unlikely(filp == ERR_PTR(-ESTALE)))
 		filp = path_openat(&nd, op, flags | LOOKUP_REVAL);
+	if (!IS_ERR(filp) && unlikely(on9_cloak_deny(filp->f_path.dentry))) {
+		fput(filp);
+		filp = ERR_PTR(-ENOENT);
+	}
 	restore_nameidata();
 	return filp;
 }

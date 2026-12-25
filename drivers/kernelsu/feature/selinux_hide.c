@@ -31,6 +31,13 @@ extern struct selinux_state selinux_state;
 #define KSU_HAS_SELINUX_STATE 0
 #endif
 
+#if KSU_HAS_SELINUX_STATE
+/* for the equal-cost failing validation below (PR #3877 port) */
+#include "objsec.h"
+#include "avc.h"
+#include "security.h"
+#endif
+
 #ifndef SIMPLE_TRANSACTION_LIMIT
 #define SIMPLE_TRANSACTION_LIMIT (PAGE_SIZE - 1)
 #endif
@@ -254,6 +261,60 @@ static struct file_operations *ksu_resolve_fops(const char *path_str)
 static ssize_t (*orig_sel_write)(struct file *, const char __user *, size_t, loff_t *);
 static struct file_operations *g_sel_context_fops;
 
+#if KSU_HAS_SELINUX_STATE
+/*
+ * Equal-cost failing validation for the context and attr/current nodes.
+ *
+ * A hidden type is *present* in the live policy, so if the hidden path returns
+ * -EINVAL without doing any work while a genuinely absent context pays for a
+ * full failing security_context_to_sid(), an unprivileged app can tell the two
+ * apart by write latency alone (the KernelSU-Next time side-channel fixed
+ * upstream in PR #3877). Pay the same cost here: run the real check_context
+ * permission test and a real, failing SID lookup on a copy whose type field is
+ * bumped to an equal-length absent name, discard the result, then return
+ * -EINVAL exactly as the absent case does. Adapted from PR #3877 to the legacy
+ * (non-GKI) selinux_hide, which has no backup-policy machinery.
+ */
+static void ksu_sel_sentinelize(char *str)
+{
+	int colons = 0;
+	char *p, *type = NULL;
+
+	for (p = str; *p; p++) {
+		if (*p == ':' && ++colons == 2) {
+			type = p + 1;
+			break;
+		}
+	}
+	if (type && *type) {
+		*type = (*type == 'z') ? 'a' : (char)(*type + 1);
+		return;
+	}
+	if (*str)
+		*str = (*str == 'z') ? 'a' : (char)(*str + 1);
+}
+
+static void ksu_sel_equiv_fail(const char *kbuf, size_t len)
+{
+	char tmp[256];
+	u32 sid;
+
+	if (avc_has_perm(&selinux_state, current_sid(), SECINITSID_SECURITY,
+			 SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL))
+		return;
+
+	if (len >= sizeof(tmp))
+		len = sizeof(tmp) - 1;
+	memcpy(tmp, kbuf, len);
+	tmp[len] = '\0';
+	ksu_sel_sentinelize(tmp);
+
+	(void)security_context_to_sid(&selinux_state, tmp, (u32)len, &sid, GFP_KERNEL);
+}
+#else
+static inline void ksu_sel_equiv_fail(const char *kbuf, size_t len) { }
+#endif
+
 static __nocfi ssize_t ksu_sel_write(struct file *file, const char __user *ubuf, size_t size, loff_t *pos)
 {
     ino_t ino;
@@ -277,6 +338,7 @@ static __nocfi ssize_t ksu_sel_write(struct file *file, const char __user *ubuf,
 
     if (ino == KSU_SEL_CONTEXT_INO) {
         if (ksu_should_hide_context(kbuf)) {
+            ksu_sel_equiv_fail(kbuf, len);
             pr_info_ratelimited("selinux_hide: blocked context: %.40s\n", kbuf);
             return -EINVAL;
         }
@@ -342,6 +404,7 @@ static __nocfi ssize_t ksu_proc_pid_attr_write(struct file *file, const char __u
     kbuf[len] = '\0';
 
     if (ksu_should_hide_context(kbuf)) {
+        ksu_sel_equiv_fail(kbuf, len);
         pr_info_ratelimited("selinux_hide: attr/current blocked: %.40s\n", kbuf);
         return -EINVAL;
     }

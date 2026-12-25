@@ -44,7 +44,7 @@ kernelsu-objs += supercall/perm.o
 kernelsu-objs += supercall/supercall.o
 
 kernelsu-objs += feature/adb_root.o
-kernelsu-objs += feature/selinux_hide.o
+kernelsu-objs += feature/on9_selhide.o
 ifeq ($(CONFIG_ON9_CLOAK),y)
 kernelsu-objs += feature/on9_cloak.o
 endif

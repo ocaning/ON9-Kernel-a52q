@@ -1,8 +1,8 @@
 # ON9 Kernel for the Galaxy A52 4G (a52q)
 
-ON9 Kernel is Linux 4.14.190 for the Samsung Galaxy A52 4G (SM-A525F). It is made for ON9, an Android 17 ROM for this phone. The source is Samsung's stock A52 kernel plus 52 commits, and KernelSU-Next is built in.
+ON9 Kernel is Linux 4.14.190 for the Samsung Galaxy A52 4G (SM-A525F). It is made for ON9, an Android 17 ROM for this phone. The source is Samsung's stock A52 kernel plus 60 commits, and KernelSU-Next is built in.
 
-This is version 1.4. It is an unofficial kernel. Samsung and the KernelSU-Next developers have nothing to do with it, so please don't send them bug reports about it.
+This is version 1.6. It is an unofficial kernel. Samsung and the KernelSU-Next developers have nothing to do with it, so please don't send them bug reports about it.
 
 ## Before you use it
 
@@ -21,12 +21,15 @@ You use it at your own risk. There is no warranty.
 | Imported from | [Simon1511/android_kernel_samsung_sm7125](https://github.com/Simon1511/android_kernel_samsung_sm7125), branch `source` |
 | Base commit | `343810c5cf4dee4719210d3c059f4face45a857b` |
 | Kernel v1.4 | `7e0ec89fd6603f7f5b5728e86686892120849f3b` |
+| Kernel v1.6 code | `f51288beed468b63838a9227d714fa5487ca0fbc` |
 
-Later commits only touch this file and the build script. To see every change made to Samsung's source:
+To see every change made to Samsung's source:
 
 ```
-git diff 343810c5cf4d 7e0ec89fd660
+git diff 343810c5cf4d f51288bee
 ```
+
+`git diff 7e0ec89fd660 f51288bee` shows the changes since v1.4.
 
 ## Changes from stock
 
@@ -43,6 +46,11 @@ Android 17 needed most of the work:
 The rest is tuning and fixes: touch boost, low-latency scheduler hints, a GPU level count fix, ThinLTO, and small fixes in f2fs, fuse, audio, input, charging and the Qualcomm drivers.
 
 For root there is KernelSU-Next v3.4.0-legacy (33327) in `drivers/kernelsu`.
+
+Since v1.4 the kernel has two root-hiding features in that same directory:
+
+- `on9_cloak` (feature 10100): when turned on, `/data/adb` and everything under it returns `ENOENT` to app processes. It is off by default. The same uid policy KernelSU uses for module unmounts decides who is hidden from, so the manager and apps given root still see the directory.
+- SELinux context hiding: the `selinux_hide` feature is served by `drivers/kernelsu/feature/on9_selhide.c`. It hides the KernelSU SELinux types from app queries and from access queries that would expose the extra policy.
 
 ## Build
 

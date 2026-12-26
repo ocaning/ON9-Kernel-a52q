@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * ON9 modification (2026-12-26) of KernelSU-Next v3.4.0-legacy
+ * feature/selinux_hide.c. See ON9-CHANGES.md.
+ */
 #include <linux/fs.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>

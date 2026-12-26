@@ -1,3 +1,4 @@
+# ON9 modification (2026-12-26, KernelSU-Next v3.4.0-legacy): see ON9-CHANGES.md.
 KSU_VERSION_OVERRIDE ?= 33327
 KSU_VERSION_TAG_OVERRIDE ?= v3.4.0-legacy
 

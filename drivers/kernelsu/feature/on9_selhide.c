@@ -156,22 +156,26 @@ static bool ksu_should_hide_context(const char *str)
 {
     struct ksu_hide_buf *buf;
     size_t off;
+    bool hidden = false;
 
     if (!str)
         return false;
 
     rcu_read_lock();
 
+    /*
+     * Scan every entry even after a hit: the caller is a timing-equalised
+     * path and a hidden string has to pay exactly the same list walk as
+     * the invalid control string that misses everything.
+     */
     buf = rcu_dereference(ksu_hide_type_list);
     if (buf) {
         size_t len = buf->len;
         off = 0;
         while (off < len) {
             const char *entry = buf->data + off;
-            if (strstr(str, entry)) {
-                rcu_read_unlock();
-                return true;
-            }
+            if (strstr(str, entry))
+                hidden = true;
             off += strlen(entry) + 1;
         }
     }
@@ -186,16 +190,14 @@ static bool ksu_should_hide_context(const char *str)
             const char *tgt = src + ssz;
             size_t tsz = strlen(tgt) + 1;
 
-            if (strstr(str, src) && strstr(str, tgt)) {
-                rcu_read_unlock();
-                return true;
-            }
+            if (strstr(str, src) && strstr(str, tgt))
+                hidden = true;
             off += ssz + tsz;
         }
     }
 
     rcu_read_unlock();
-    return false;
+    return hidden;
 }
 
 struct ksu_dirty_rule {
@@ -261,66 +263,88 @@ static struct file_operations *ksu_resolve_fops(const char *path_str)
 static ssize_t (*orig_sel_write)(struct file *, const char __user *, size_t, loff_t *);
 static struct file_operations *g_sel_context_fops;
 
-#if KSU_HAS_SELINUX_STATE
 /*
- * Equal-cost failing validation for the context and attr/current nodes.
+ * ON9 1.6: sentinel transport instead of an early return.
  *
- * A hidden type is *present* in the live policy, so if the hidden path returns
- * -EINVAL without doing any work while a genuinely absent context pays for a
- * full failing security_context_to_sid(), an unprivileged app can tell the two
- * apart by write latency alone (the KernelSU-Next time side-channel fixed
- * upstream in PR #3877). Pay the same cost here: run the real check_context
- * permission test and a real, failing SID lookup on a copy whose type field is
- * bumped to an equal-length absent name, discard the result, then return
- * -EINVAL exactly as the absent case does. Adapted from PR #3877 to the legacy
- * (non-GKI) selinux_hide, which has no backup-policy machinery.
+ * Returning -EINVAL from the hook before selinux_transaction_write() ran
+ * skipped the per-open transaction buffer (same-FD oracle) and the stock
+ * handler's work (write-timing oracle); a whole-buffer strstr also caught
+ * text in tails the stock parser ignores.  Instead, keep the hidden
+ * context's shape and make it one the policy already rejects: replace the
+ * first character of its type name with '!'.  SELinux type names are
+ * [A-Za-z0-9_]+, so '!' can never name a type.  Then run the *stock* write
+ * path on that copy (KERNEL_DS only around the call).  selinuxfs itself
+ * consumes the transaction and returns the same -EINVAL as for any absent
+ * type, paying the same parsing and permission-check cost.
  */
-static void ksu_sel_sentinelize(char *str)
+static void ksu_sel_kill_context_type(char *str)
 {
+	char *p;
 	int colons = 0;
-	char *p, *type = NULL;
 
 	for (p = str; *p; p++) {
-		if (*p == ':' && ++colons == 2) {
-			type = p + 1;
-			break;
+		if (*p != ':')
+			continue;
+		if (++colons == 2) {
+			if (p[1])
+				p[1] = '!';
+			return;
 		}
 	}
-	if (type && *type) {
-		*type = (*type == 'z') ? 'a' : (char)(*type + 1);
-		return;
-	}
 	if (*str)
-		*str = (*str == 'z') ? 'a' : (char)(*str + 1);
+		*str = '!';
 }
 
-static void ksu_sel_equiv_fail(const char *kbuf, size_t len)
+static ssize_t ksu_sel_call_orig_kernel(ssize_t (*write_fn)(struct file *,
+		const char __user *, size_t, loff_t *), struct file *file,
+		char *kbuf, size_t size, loff_t *pos)
 {
-	char tmp[256];
-	u32 sid;
+	mm_segment_t old_fs = get_fs();
+	ssize_t ret;
 
-	if (avc_has_perm(&selinux_state, current_sid(), SECINITSID_SECURITY,
-			 SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL))
+	set_fs(KERNEL_DS);
+	ret = write_fn(file, (const char __user *)kbuf, size, pos);
+	set_fs(old_fs);
+#ifdef TIF_FSCHECK
+	clear_thread_flag(TIF_FSCHECK);
+#endif
+	return ret;
+}
+
+/* Rewrite a computed access reply into the stock "denied" reply. */
+static void ksu_sel_deny_access_response(struct file *file)
+{
+	struct simple_transaction_argresp *ar = file->private_data;
+	unsigned int allowed, ff, auditallow, auditdeny, seqno, flags;
+	char buf[64];
+	int len;
+
+	if (!ar)
 		return;
 
-	if (len >= sizeof(tmp))
-		len = sizeof(tmp) - 1;
-	memcpy(tmp, kbuf, len);
-	tmp[len] = '\0';
-	ksu_sel_sentinelize(tmp);
+	if (sscanf(ar->data, "%x %x %x %x %u %x",
+		   &allowed, &ff, &auditallow, &auditdeny, &seqno, &flags) != 6)
+		return;
 
-	(void)security_context_to_sid(&selinux_state, tmp, (u32)len, &sid, GFP_KERNEL);
+	allowed = 0;
+	auditallow = 0;
+	auditdeny = 0xffffffff;
+	flags = 0;
+
+	len = scnprintf(buf, sizeof(buf), "%x %x %x %x %u %x",
+			allowed, ff, auditallow, auditdeny, seqno, flags);
+	if (len > 0 && len < SIMPLE_TRANSACTION_LIMIT) {
+		memcpy(ar->data, buf, len);
+		ar->data[len] = '\0';
+		ar->size = len;
+	}
 }
-#else
-static inline void ksu_sel_equiv_fail(const char *kbuf, size_t len) { }
-#endif
 
 static __nocfi ssize_t ksu_sel_write(struct file *file, const char __user *ubuf, size_t size, loff_t *pos)
 {
     ino_t ino;
     char kbuf[256];
     size_t len;
-    ssize_t ret;
 
     if (unlikely(!ksu_selinux_hide_enabled))
         goto passthrough;
@@ -338,40 +362,49 @@ static __nocfi ssize_t ksu_sel_write(struct file *file, const char __user *ubuf,
 
     if (ino == KSU_SEL_CONTEXT_INO) {
         if (ksu_should_hide_context(kbuf)) {
-            ksu_sel_equiv_fail(kbuf, len);
-            pr_info_ratelimited("selinux_hide: blocked context: %.40s\n", kbuf);
-            return -EINVAL;
+            ksu_sel_kill_context_type(kbuf);
+            return ksu_sel_call_orig_kernel(orig_sel_write, file, kbuf, len, pos);
         }
         goto passthrough;
     }
 
     {
         char scon[128], tcon[128];
-        unsigned int tclass_num;
+        unsigned short tclass_num;
 
-        /*
-         * Do this before the real avc runs, not after.
-         *
-         * A hidden context is *present* in the policy, so letting
-         * security_compute_av_user() answer and rewriting the transaction
-         * afterwards hands every unprivileged app a perfect detection
-         * oracle: a well-formed six-field reply for "u:r:su:s0", but
-         * -EINVAL for a name that is not in the policy at all. Walking
-         * the handful of well-known KSU/Magisk type names is all it takes,
-         * no root needed.
-         *
-         * security_context_str_to_sid() already fails with -EINVAL for a
-         * context the policy does not contain, so returning exactly that
-         * for a hidden one makes the two indistinguishable - and restores
-         * the pre-refactor behaviour, where the access node was not hooked
-         * and the real avc never ran.
-         */
-        if (ksu_should_hide_context(kbuf))
-            return -EINVAL;
+        if (sscanf(kbuf, "%127s %127s %hu", scon, tcon, &tclass_num) == 3) {
+            bool hs = ksu_should_hide_context(scon);
+            bool ht = ksu_should_hide_context(tcon);
 
-        if (sscanf(kbuf, "%127s %127s %u", scon, tcon, &tclass_num) == 3 &&
-            ksu_is_dirty_access_query(scon, tcon))
-            return -EINVAL;
+            /*
+             * Only the two context fields the stock parser reads are
+             * inspected.  Anything after them is ignored by stock's
+             * sscanf() and must stay ignored here too: the ignored-tail
+             * probe puts :ksu: there.
+             */
+            if (hs || ht) {
+                char sent[300];
+                int slen;
+
+                if (hs)
+                    ksu_sel_kill_context_type(scon);
+                if (ht)
+                    ksu_sel_kill_context_type(tcon);
+
+                slen = scnprintf(sent, sizeof(sent), "%s %s %hu",
+                                 scon, tcon, tclass_num);
+                return ksu_sel_call_orig_kernel(orig_sel_write, file,
+                                                sent, slen, pos);
+            }
+
+            if (ksu_is_dirty_access_query(scon, tcon)) {
+                ssize_t ret = orig_sel_write(file, ubuf, size, pos);
+
+                if (ret > 0)
+                    ksu_sel_deny_access_response(file);
+                return ret;
+            }
+        }
     }
 
     return orig_sel_write(file, ubuf, size, pos);
@@ -404,9 +437,8 @@ static __nocfi ssize_t ksu_proc_pid_attr_write(struct file *file, const char __u
     kbuf[len] = '\0';
 
     if (ksu_should_hide_context(kbuf)) {
-        ksu_sel_equiv_fail(kbuf, len);
-        pr_info_ratelimited("selinux_hide: attr/current blocked: %.40s\n", kbuf);
-        return -EINVAL;
+        ksu_sel_kill_context_type(kbuf);
+        return ksu_sel_call_orig_kernel(orig_proc_pid_attr_write, file, kbuf, len, pos);
     }
 
 passthrough:

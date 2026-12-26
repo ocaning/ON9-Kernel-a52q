@@ -1,6 +1,7 @@
 # ON9 changes to KernelSU-Next
 
-ON9 Kernel embeds KernelSU-Next v3.4.0-legacy (version 33327) in this
+ON9 Kernel embeds KernelSU-Next v3.4.0-legacy (version 33327, upstream commit
+`e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a`) in this
 directory. KernelSU-Next is a fork of KernelSU; the upstream projects are
 <https://github.com/KernelSU-Next/KernelSU-Next> and
 <https://github.com/tiann/KernelSU>. They, their contributors and the people
@@ -11,6 +12,11 @@ The following files differ from the imported v3.4.0-legacy source
 made on 24-26 December 2026. The commit messages in `git log -- drivers/kernelsu`
 give the reasoning for each change. This file is the modification notice for
 those files.
+
+To review the change against the import:
+`git diff b4c305ae6 HEAD -- drivers/kernelsu`
+
+Upstream: <https://github.com/KernelSU-Next/KernelSU-Next/commit/e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a>.
 
 | File | ON9 change |
 |---|---|

@@ -45,14 +45,20 @@ Android 17 needed most of the work:
 
 The rest is tuning and fixes: touch boost, low-latency scheduler hints, a GPU level count fix, ThinLTO, and small fixes in f2fs, fuse, audio, input, charging and the Qualcomm drivers.
 
-For root there is KernelSU-Next v3.4.0-legacy (33327) in `drivers/kernelsu`.
+### Changes to KernelSU-Next
+
+For root there is KernelSU-Next v3.4.0-legacy (33327, upstream commit `e5f5ec998de8`) in `drivers/kernelsu`. ON9 modifies it; the complete list of changed files is in [`drivers/kernelsu/ON9-CHANGES.md`](drivers/kernelsu/ON9-CHANGES.md).
 
 Since v1.4 the kernel has two root-hiding features in that same directory:
 
 - `on9_cloak` (feature 10100): when turned on, `/data/adb` and everything under it returns `ENOENT` to app processes. It is off by default. The same uid policy KernelSU uses for module unmounts decides who is hidden from, so the manager and apps given root still see the directory.
 - SELinux context hiding: the `selinux_hide` feature is served by `drivers/kernelsu/feature/on9_selhide.c`. It hides the KernelSU SELinux types from app queries and from access queries that would expose the extra policy.
 
-All changes to the KernelSU-Next source in this tree are listed in [`drivers/kernelsu/ON9-CHANGES.md`](drivers/kernelsu/ON9-CHANGES.md).
+To review the changes to KernelSU-Next against the imported source:
+
+```
+git diff b4c305ae6 HEAD -- drivers/kernelsu
+```
 
 ## Build
 

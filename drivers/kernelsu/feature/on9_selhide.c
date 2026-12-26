@@ -355,6 +355,10 @@ static __nocfi ssize_t ksu_sel_write(struct file *file, const char __user *ubuf,
     if (ino != KSU_SEL_CONTEXT_INO && ino != KSU_SEL_ACCESS_INO)
         goto passthrough;
 
+    /* Stock simple_transaction_get() rejects these before parsing. */
+    if (size > SIMPLE_TRANSACTION_LIMIT - 1)
+        goto passthrough;
+
     len = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;
     if (copy_from_user(kbuf, ubuf, len))
         goto passthrough;

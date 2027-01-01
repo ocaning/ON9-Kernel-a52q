@@ -4,6 +4,8 @@ ON9 Kernel is Linux 4.14.190 for the Samsung Galaxy A52 4G (SM-A525F). It is mad
 
 This is version 1.6. It is an unofficial kernel. Samsung and the KernelSU-Next developers have nothing to do with it, so please don't send them bug reports about it.
 
+ON9 1.7 and 1.8 use this same kernel. No kernel source change was made for them; their boot image differs only in its Android boot values and the AVB flags in its ramdisk fstab.
+
 ## Before you use it
 
 - SELinux only logs. `CONFIG_SECURITY_SELINUX_LOG_ONLY` records most denials without blocking them, although Android still reports "Enforcing". The exceptions are apps that read the MAC address or neighbour table over netlink, or pass a pty over binder. Those are blocked. Your phone is less protected than with the stock kernel.
